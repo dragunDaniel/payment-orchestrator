@@ -1,21 +1,14 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using PaymentOrchestrator.Api;
 
 namespace PaymentOrchestrator.Tests;
 
-public class PaymentTests(ApiFixture api) : IClassFixture<ApiFixture>
+public class PaymentTests(ApiFixture api)
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
-    {
-        Converters = { new JsonStringEnumConverter() },
-    };
-
-    private static async Task<PaymentResponse> ReadAsync(HttpResponseMessage response) =>
-        (await response.Content.ReadFromJsonAsync<PaymentResponse>(Json, TestContext.Current.CancellationToken))!;
+    private static Task<PaymentResponse> ReadAsync(HttpResponseMessage response) =>
+        ApiFixture.ReadAsync<PaymentResponse>(response);
 
     private static string Trace(PaymentResponse payment) =>
         string.Join(", ", payment.Attempts.Select(a => $"{a.Processor}:{a.Status}"));
@@ -35,7 +28,7 @@ public class PaymentTests(ApiFixture api) : IClassFixture<ApiFixture>
         var payment = await ReadAsync(response);
         Assert.Equal(status, payment.Status);
         Assert.Equal(trace, Trace(payment));
-        var charges = api.ChargesFor(payment.Id);
+        var charges = await api.ChargesForAsync(payment.Id);
         Assert.Equal(chargedBy is null ? [] : [chargedBy], charges.Select(c => c.Processor));
         Assert.All(charges, c => Assert.Equal((150_000, "ARS"), (c.AmountMinor, c.Currency)));
     }
@@ -49,7 +42,7 @@ public class PaymentTests(ApiFixture api) : IClassFixture<ApiFixture>
         // The simulator tries the late charge 4 seconds after the request.
         await Task.Delay(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
 
-        Assert.Equal("beta", Assert.Single(api.ChargesFor(payment.Id)).Processor);
+        Assert.Equal("beta", Assert.Single(await api.ChargesForAsync(payment.Id)).Processor);
     }
 
     [Fact]
@@ -64,7 +57,7 @@ public class PaymentTests(ApiFixture api) : IClassFixture<ApiFixture>
             $"/payments/{pending.Id}/reconcile", null, TestContext.Current.CancellationToken));
 
         Assert.Equal((PaymentStatus.Approved, "alpha:Approved"), (settled.Status, Trace(settled)));
-        Assert.Single(api.ChargesFor(pending.Id));
+        Assert.Single(await api.ChargesForAsync(pending.Id));
     }
 
     [Fact]
@@ -91,7 +84,7 @@ public class PaymentTests(ApiFixture api) : IClassFixture<ApiFixture>
             $"/payments/{payment.Id}/reconcile", null, TestContext.Current.CancellationToken));
 
         Assert.Equal("alpha:NotCharged, beta:Approved", Trace(settled));
-        Assert.Single(api.ChargesFor(payment.Id));
+        Assert.Single(await api.ChargesForAsync(payment.Id));
     }
 
     [Fact]
@@ -108,7 +101,7 @@ public class PaymentTests(ApiFixture api) : IClassFixture<ApiFixture>
         var payment = await ReadAsync(await original);
 
         Assert.Equal((PaymentStatus.Approved, "alpha:Approved"), (payment.Status, Trace(payment)));
-        Assert.Single(api.ChargesFor(payment.Id));
+        Assert.Single(await api.ChargesForAsync(payment.Id));
     }
 
     [Fact]
@@ -120,7 +113,7 @@ public class PaymentTests(ApiFixture api) : IClassFixture<ApiFixture>
 
         Assert.Equal(HttpStatusCode.OK, repeated.StatusCode);
         Assert.Equal(first.Id, (await ReadAsync(repeated)).Id);
-        Assert.Single(api.ChargesFor(first.Id));
+        Assert.Single(await api.ChargesForAsync(first.Id));
     }
 
     [Fact]
@@ -132,7 +125,7 @@ public class PaymentTests(ApiFixture api) : IClassFixture<ApiFixture>
         Assert.All(responses, r => Assert.True(r.IsSuccessStatusCode, r.StatusCode.ToString()));
         var payments = await Task.WhenAll(responses.Select(ReadAsync));
         var id = Assert.Single(payments.Select(p => p.Id).Distinct());
-        Assert.Single(api.ChargesFor(id));
+        Assert.Single(await api.ChargesForAsync(id));
     }
 
     [Fact]

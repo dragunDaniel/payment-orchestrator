@@ -17,7 +17,9 @@ Assert-Success 'Starting SQL Server'
 dotnet build $root --verbosity quiet
 Assert-Success 'The build'
 
-$env:ConnectionStrings__Payments = "Server=127.0.0.1,14333;Database=Payments;User Id=sa;Password=$($settings.MSSQL_SA_PASSWORD);TrustServerCertificate=True"
+$server = "Server=127.0.0.1,14333;User Id=sa;Password=$($settings.MSSQL_SA_PASSWORD);TrustServerCertificate=True"
+$env:ConnectionStrings__Payments = "$server;Database=Payments"
+$env:ConnectionStrings__Processors = "$server;Database=Processors"
 $env:ApiKey = $settings.API_KEY
 
 $simulatorDir = Join-Path $root 'src/ProcessorSimulator/bin/Debug/net11.0'
@@ -31,5 +33,5 @@ try {
 finally {
     Pop-Location
     if (-not $simulator.HasExited) { $simulator.Kill() }
-    Remove-Item Env:ConnectionStrings__Payments, Env:ApiKey
+    Remove-Item Env:ConnectionStrings__Payments, Env:ConnectionStrings__Processors, Env:ApiKey
 }

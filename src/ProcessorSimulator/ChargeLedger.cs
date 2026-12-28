@@ -1,84 +1,107 @@
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
 namespace ProcessorSimulator;
 
 public record ChargeRequest(string Reference, long AmountMinor, string Currency, string CardToken);
 
-public record ChargeResult(string Status, string? ChargeId = null, string? Reason = null);
+public record ChargeResult(string Status, string? ChargeId, string? Reason);
 
-public record LedgerEntry(string Processor, string Reference, long AmountMinor, string Currency, string ChargeId);
+public record RefundResult(string Status, string? RefundId = null, string? Reason = null);
 
-/// <summary>What each simulated processor remembers. It lives in memory and is lost on restart.</summary>
-public class ChargeLedger
+public record LedgerEntry(
+    string Processor, string Reference, long AmountMinor, string Currency, string ChargeId, string? RefundId);
+
+/// <summary>What each simulated processor remembers. It has a database of its own.</summary>
+public class ChargeLedger(LedgerDbContext db)
 {
-    private readonly Lock _lock = new();
-    private readonly Dictionary<(string Processor, string Reference), ChargeResult> _results = [];
-    private readonly HashSet<(string Processor, string Reference)> _failNextClose = [];
-    private readonly List<LedgerEntry> _charges = [];
-
     /// <summary>Charges once per reference. A repeated or closed reference returns its stored result.</summary>
-    public ChargeResult Charge(string processor, ChargeRequest request)
-    {
-        lock (_lock)
+    public Task<ChargeResult> ChargeAsync(string processor, ChargeRequest request, bool failNextClose = false) =>
+        RecordAsync(new ChargeRecord
         {
-            if (_results.TryGetValue((processor, request.Reference), out var stored))
-            {
-                return stored;
-            }
+            Processor = processor,
+            Reference = request.Reference,
+            Status = "approved",
+            ChargeId = $"ch_{Guid.NewGuid():N}",
+            AmountMinor = request.AmountMinor,
+            Currency = request.Currency,
+            CardToken = request.CardToken,
+            FailNextClose = failNextClose,
+        });
 
-            var result = new ChargeResult("approved", $"ch_{Guid.NewGuid():N}");
-            _results[(processor, request.Reference)] = result;
-            _charges.Add(new(processor, request.Reference, request.AmountMinor, request.Currency, result.ChargeId!));
-            return result;
-        }
-    }
-
-    public ChargeResult Decline(string processor, string reference, string reason)
-    {
-        lock (_lock)
+    public Task<ChargeResult> DeclineAsync(string processor, string reference, string reason) =>
+        RecordAsync(new ChargeRecord
         {
-            if (!_results.TryGetValue((processor, reference), out var result))
-            {
-                _results[(processor, reference)] = result = new ChargeResult("declined", Reason: reason);
-            }
-
-            return result;
-        }
-    }
+            Processor = processor,
+            Reference = reference,
+            Status = "declined",
+            Reason = reason,
+        });
 
     /// <summary>
     /// Returns the final result of a reference. If it was never charged, the reference is blocked,
     /// so a charge that is still on its way cannot go through later. Null simulates an outage.
     /// </summary>
-    public ChargeResult? Close(string processor, string reference)
+    public async Task<ChargeResult?> CloseAsync(string processor, string reference)
     {
-        lock (_lock)
+        if (await db.Charges.FindAsync(processor, reference) is { FailNextClose: true } charge)
         {
-            if (_failNextClose.Remove((processor, reference)))
-            {
-                return null;
-            }
-
-            if (!_results.TryGetValue((processor, reference), out var result))
-            {
-                _results[(processor, reference)] = result = new ChargeResult("not_charged", Reason: "closed");
-            }
-
-            return result;
+            charge.FailNextClose = false;
+            await db.SaveChangesAsync();
+            return null;
         }
+
+        return await RecordAsync(new ChargeRecord
+        {
+            Processor = processor,
+            Reference = reference,
+            Status = "not_charged",
+            Reason = "closed",
+        });
     }
 
-    public void FailNextClose(string processor, string reference)
+    /// <summary>Refunds a charge in full, once. A repeated request finds the refund already made.</summary>
+    /// <returns>The refunded charge, or null if there is none, and whether this call refunded it.</returns>
+    public async Task<(ChargeRecord? Charge, bool IsNew)> RefundAsync(string processor, string reference)
     {
-        lock (_lock)
-        {
-            _failNextClose.Add((processor, reference));
-        }
+        var charge = db.Charges.Where(
+            c => c.Processor == processor && c.Reference == reference && c.Status == "approved");
+
+        // One conditional update, so that two requests at once cannot both refund.
+        var refundId = $"re_{Guid.NewGuid():N}";
+        var updated = await charge.Where(c => c.RefundId == null)
+            .ExecuteUpdateAsync(set => set.SetProperty(c => c.RefundId, refundId));
+
+        return (await charge.AsNoTracking().SingleOrDefaultAsync(), updated == 1);
     }
 
-    public LedgerEntry[] ChargesFor(string referencePrefix)
+    public Task<LedgerEntry[]> ChargesForAsync(string referencePrefix) =>
+        db.Charges
+            .Where(c => c.Status == "approved" && c.Reference.StartsWith(referencePrefix))
+            .Select(c => new LedgerEntry(
+                c.Processor, c.Reference, c.AmountMinor, c.Currency!, c.ChargeId!, c.RefundId))
+            .ToArrayAsync();
+
+    /// <summary>The first result saved for a reference is final. Later ones are ignored.</summary>
+    private async Task<ChargeResult> RecordAsync(ChargeRecord record)
     {
-        lock (_lock)
+        var stored = await db.Charges.FindAsync(record.Processor, record.Reference);
+        if (stored is null)
         {
-            return [.. _charges.Where(c => c.Reference.StartsWith(referencePrefix, StringComparison.Ordinal))];
+            db.Charges.Add(record);
+            try
+            {
+                await db.SaveChangesAsync();
+                stored = record;
+            }
+            catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2627 })
+            {
+                // Another request saved its result first.
+                db.ChangeTracker.Clear();
+                stored = (await db.Charges.FindAsync(record.Processor, record.Reference))!;
+            }
         }
+
+        return new(stored.Status, stored.ChargeId, stored.Reason);
     }
 }

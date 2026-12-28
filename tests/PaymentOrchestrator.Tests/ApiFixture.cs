@@ -1,11 +1,15 @@
 using System.Net.Http.Json;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using DotNet.Testcontainers.Configurations;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
-using Microsoft.Extensions.DependencyInjection;
 using PaymentOrchestrator.Api;
+using PaymentOrchestrator.Tests;
 using ProcessorSimulator;
 using Testcontainers.MsSql;
+
+[assembly: AssemblyFixture(typeof(ApiFixture))]
 
 namespace PaymentOrchestrator.Tests;
 
@@ -14,9 +18,15 @@ public sealed class ApiFixture : IAsyncLifetime
 {
     public const string ApiKey = "test-key";
 
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        Converters = { new JsonStringEnumConverter() },
+    };
+
     private readonly MsSqlContainer _sqlServer;
-    private readonly WebApplicationFactory<ChargeLedger> _simulator = new();
+    private WebApplicationFactory<ChargeLedger> _simulator = null!;
     private WebApplicationFactory<PaymentService> _api = null!;
+    private HttpClient _simulatorClient = null!;
 
     public ApiFixture()
     {
@@ -31,13 +41,16 @@ public sealed class ApiFixture : IAsyncLifetime
 
     public async ValueTask InitializeAsync()
     {
+        await _sqlServer.StartAsync();
+        _simulator = new WebApplicationFactory<ChargeLedger>().WithWebHostBuilder(host =>
+            host.UseSetting("ConnectionStrings:Processors", ConnectionString("Processors")));
         // Over real HTTP: the in-memory server does not return when the client times out.
         _simulator.UseKestrel(0);
         _simulator.StartServer();
-        await _sqlServer.StartAsync();
+        _simulatorClient = _simulator.CreateClient();
         _api = new WebApplicationFactory<PaymentService>().WithWebHostBuilder(host =>
         {
-            host.UseSetting("ConnectionStrings:Payments", _sqlServer.GetConnectionString().Replace("Database=master", "Database=Payments"));
+            host.UseSetting("ConnectionStrings:Payments", ConnectionString("Payments"));
             host.UseSetting("ApiKey", ApiKey);
             host.UseSetting("Logging:LogLevel:Default", "Warning");
             host.UseSetting("ProcessorsUrl", _simulator.ClientOptions.BaseAddress.ToString());
@@ -48,8 +61,11 @@ public sealed class ApiFixture : IAsyncLifetime
     }
 
     /// <summary>The charges that the processors really made for a payment.</summary>
-    public LedgerEntry[] ChargesFor(Guid paymentId) =>
-        _simulator.Services.GetRequiredService<ChargeLedger>().ChargesFor(paymentId.ToString("N"));
+    public async Task<LedgerEntry[]> ChargesForAsync(Guid paymentId) =>
+        (await _simulatorClient.GetFromJsonAsync<LedgerEntry[]>($"/charges?referencePrefix={paymentId:N}"))!;
+
+    public static async Task<T> ReadAsync<T>(HttpResponseMessage response) =>
+        (await response.Content.ReadFromJsonAsync<T>(Json))!;
 
     public Task<HttpResponseMessage> PayAsync(string token, string? key = null, long amountMinor = 150_000)
     {
@@ -68,7 +84,14 @@ public sealed class ApiFixture : IAsyncLifetime
             await _api.DisposeAsync();
         }
 
-        await _simulator.DisposeAsync();
+        if (_simulator is not null)
+        {
+            await _simulator.DisposeAsync();
+        }
+
         await _sqlServer.DisposeAsync();
     }
+
+    private string ConnectionString(string database) =>
+        _sqlServer.GetConnectionString().Replace("Database=master", $"Database={database}");
 }

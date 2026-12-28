@@ -90,7 +90,6 @@ They need Docker running. They use the real API, the real simulator and a tempor
 
 ## Limits
 
-- The simulator keeps its charges in memory. If it restarts while a payment is pending, it forgets the charge.
 - Real processors do not all offer a single "close" operation. An adapter for one would combine its status query, its idempotency keys and its void operation.
 - Pending payments are settled on request. Nothing retries them automatically.
 - There is one API key for one merchant.
