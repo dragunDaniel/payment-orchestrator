@@ -4,12 +4,23 @@ namespace PaymentOrchestrator.Api;
 
 public record ProcessorResult(AttemptStatus Status, string? ChargeId = null, string? Detail = null);
 
+public enum RefundStatus
+{
+    Refunded,
+
+    /// <summary>The processor will not refund this charge.</summary>
+    Rejected,
+    Unknown,
+}
+
+public record RefundResult(RefundStatus Status, string? RefundId = null, string? Detail = null);
+
 /// <summary>
 /// Talks to one processor and turns every answer, or the lack of one, into what it says about the money.
 /// </summary>
 public class ProcessorClient(string name, HttpClient http)
 {
-    private record ProcessorResponse(string? Status, string? ChargeId, string? Reason);
+    private record ProcessorResponse(string? Status, string? ChargeId, string? RefundId, string? Reason);
 
     public string Name => name;
 
@@ -49,6 +60,32 @@ public class ProcessorClient(string name, HttpClient http)
         catch (Exception e) when (IsAmbiguous(e))
         {
             return Unknown(e);
+        }
+    }
+
+    /// <summary>
+    /// Refunds a charge in full. After an unknown result it can be repeated: a reference is refunded once.
+    /// </summary>
+    public async Task<RefundResult> RefundAsync(string reference)
+    {
+        try
+        {
+            using var response = await http.PostAsync($"charges/{reference}/refund", content: null);
+            if (!response.IsSuccessStatusCode)
+            {
+                return new(RefundStatus.Unknown, Detail: $"HTTP {(int)response.StatusCode}");
+            }
+
+            return await response.Content.ReadFromJsonAsync<ProcessorResponse>() switch
+            {
+                { Status: "refunded", RefundId: { } refundId } => new(RefundStatus.Refunded, refundId),
+                { Status: "rejected" } body => new(RefundStatus.Rejected, Detail: body.Reason),
+                _ => new(RefundStatus.Unknown, Detail: "unexpected answer"),
+            };
+        }
+        catch (Exception e) when (IsAmbiguous(e))
+        {
+            return new(RefundStatus.Unknown, Detail: Unknown(e).Detail);
         }
     }
 

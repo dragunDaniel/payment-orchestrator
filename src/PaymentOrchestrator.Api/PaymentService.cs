@@ -55,6 +55,68 @@ public class PaymentService(
         return payment is { Status: PaymentStatus.Pending } ? await SettleAsync(payment) : payment;
     }
 
+    /// <summary>
+    /// Refunds an approved payment in full, through the processor that charged it. The status of the
+    /// returned payment tells the result. A payment that cannot be refunded comes back unchanged.
+    /// </summary>
+    public async Task<Payment?> RefundAsync(Guid id, string? requestedBy)
+    {
+        var payment = await FindAsync(id);
+        if (payment is not { Status: PaymentStatus.Approved or PaymentStatus.RefundPending })
+        {
+            return payment;
+        }
+
+        var attempt = payment.Attempts.Single(a => a.Status == AttemptStatus.Approved);
+        try
+        {
+            if (payment.Status == PaymentStatus.Approved)
+            {
+                // Saved before the call, like an attempt, so a crash leaves a trace of the refund.
+                payment.Status = PaymentStatus.RefundPending;
+                await db.SaveChangesAsync();
+            }
+
+            var result = await processors.Single(p => p.Name == attempt.Processor).RefundAsync(attempt.Reference);
+            logger.LogInformation("{Reference}: refund requested by {User}: {Status} {Detail}",
+                attempt.Reference, requestedBy, result.Status, result.Detail);
+            payment.RefundId = result.RefundId;
+            payment.Status = result.Status switch
+            {
+                RefundStatus.Refunded => PaymentStatus.Refunded,
+                RefundStatus.Rejected => PaymentStatus.Approved,
+                _ => PaymentStatus.RefundPending,
+            };
+            await db.SaveChangesAsync();
+            return payment;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            // Another request is refunding this payment. Its result is the valid one.
+            db.ChangeTracker.Clear();
+            return await FindAsync(id);
+        }
+    }
+
+    /// <summary>One page of payments, newest first.</summary>
+    /// <param name="from">Included.</param>
+    /// <param name="to">Not included.</param>
+    public async Task<(List<Payment> Payments, int Total)> ListAsync(
+        PaymentStatus? status, DateTimeOffset? from, DateTimeOffset? to, int page, int pageSize)
+    {
+        var payments = db.Payments.AsNoTracking().Where(p =>
+            (status == null || p.Status == status)
+            && (from == null || p.CreatedAt >= from)
+            && (to == null || p.CreatedAt < to));
+        var total = await payments.CountAsync();
+        var items = await payments
+            .OrderByDescending(p => p.CreatedAt).ThenBy(p => p.Id)
+            .Skip((page - 1) * pageSize).Take(pageSize)
+            .Include(p => p.Attempts)
+            .ToListAsync();
+        return (items, total);
+    }
+
     private async Task<Payment> SettleAsync(Payment payment)
     {
         try

@@ -12,10 +12,11 @@ public record PaymentRequest(long AmountMinor, string Currency, string CardToken
 public record AttemptResponse(string Processor, AttemptStatus Status, string? ChargeId, string? Detail);
 
 public record PaymentResponse(
-    Guid Id, PaymentStatus Status, long AmountMinor, string Currency, DateTimeOffset CreatedAt, AttemptResponse[] Attempts)
+    Guid Id, PaymentStatus Status, long AmountMinor, string Currency, DateTimeOffset CreatedAt, string? RefundId,
+    AttemptResponse[] Attempts)
 {
     public static PaymentResponse From(Payment payment) => new(
-        payment.Id, payment.Status, payment.AmountMinor, payment.Currency, payment.CreatedAt,
+        payment.Id, payment.Status, payment.AmountMinor, payment.Currency, payment.CreatedAt, payment.RefundId,
         [.. payment.Attempts.OrderBy(a => a.StartedAt)
             .Select(a => new AttemptResponse(a.Processor, a.Status, a.ChargeId, a.Detail))]);
 }

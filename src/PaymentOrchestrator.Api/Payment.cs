@@ -9,6 +9,10 @@ public enum PaymentStatus
 
     /// <summary>No processor could take the payment, and none of them charged it.</summary>
     Failed,
+
+    /// <summary>The processor has not confirmed the refund yet. Asking for it again settles it.</summary>
+    RefundPending,
+    Refunded,
 }
 
 public enum AttemptStatus
@@ -30,6 +34,7 @@ public class Payment
     public required string CardToken { get; init; }
     public PaymentStatus Status { get; set; }
     public DateTimeOffset CreatedAt { get; init; }
+    public string? RefundId { get; set; }
     public List<PaymentAttempt> Attempts { get; } = [];
 
     /// <summary>SQL Server rowversion: two requests cannot both settle the same payment.</summary>

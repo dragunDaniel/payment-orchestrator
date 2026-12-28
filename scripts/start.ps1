@@ -3,10 +3,20 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 $envFile = Join-Path $root '.env'
 
-if (-not (Test-Path $envFile)) {
-    # The prefix covers the character types that SQL Server requires in a password.
-    @("MSSQL_SA_PASSWORD=Aa1_$([guid]::NewGuid().ToString('N'))", "API_KEY=$([guid]::NewGuid().ToString('N'))") |
-        Set-Content $envFile -Encoding ascii
+function New-Secret {
+    $bytes = New-Object byte[] 32
+    [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+    -join ($bytes | ForEach-Object { $_.ToString('x2') })
+}
+
+# Each credential is created once and kept.
+$saved = if (Test-Path $envFile) { Get-Content $envFile -Raw } else { '' }
+foreach ($name in 'MSSQL_SA_PASSWORD', 'API_KEY', 'PANEL_JWT_KEY') {
+    if ($saved -notmatch "(?m)^$name=") {
+        # The prefix covers the character types that SQL Server requires in a password.
+        $prefix = if ($name -eq 'MSSQL_SA_PASSWORD') { 'Aa1_' } else { '' }
+        Add-Content $envFile "$name=$prefix$(New-Secret)" -Encoding ascii
+    }
 }
 $settings = Get-Content $envFile -Raw | ConvertFrom-StringData
 
@@ -21,6 +31,7 @@ $server = "Server=127.0.0.1,14333;User Id=sa;Password=$($settings.MSSQL_SA_PASSW
 $env:ConnectionStrings__Payments = "$server;Database=Payments"
 $env:ConnectionStrings__Processors = "$server;Database=Processors"
 $env:ApiKey = $settings.API_KEY
+$env:PanelJwtKey = $settings.PANEL_JWT_KEY
 
 $simulatorDir = Join-Path $root 'src/ProcessorSimulator/bin/Debug/net11.0'
 $simulator = Start-Process dotnet 'ProcessorSimulator.dll --urls http://localhost:5101' `
@@ -33,5 +44,5 @@ try {
 finally {
     Pop-Location
     if (-not $simulator.HasExited) { $simulator.Kill() }
-    Remove-Item Env:ConnectionStrings__Payments, Env:ConnectionStrings__Processors, Env:ApiKey
+    Remove-Item Env:ConnectionStrings__Payments, Env:ConnectionStrings__Processors, Env:ApiKey, Env:PanelJwtKey
 }

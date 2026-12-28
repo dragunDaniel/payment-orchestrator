@@ -62,4 +62,29 @@ public class ProcessorClientTests
 
         Assert.Equal(AttemptStatus.Unknown, (await client.ChargeAsync("ref", Payment)).Status);
     }
+
+    [Theory]
+    [InlineData(HttpStatusCode.OK, """{"status":"refunded","refundId":"re_1"}""", RefundStatus.Refunded)]
+    [InlineData(HttpStatusCode.OK, """{"status":"rejected"}""", RefundStatus.Rejected)]
+    [InlineData(HttpStatusCode.OK, """{"status":"refunded"}""", RefundStatus.Unknown)]
+    [InlineData(HttpStatusCode.OK, "<html>", RefundStatus.Unknown)]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "", RefundStatus.Unknown)]
+    public async Task Refund_counts_as_made_only_if_the_processor_confirms_it(
+        HttpStatusCode status, string body, RefundStatus expected)
+    {
+        var client = ClientThat(() => new HttpResponseMessage(status)
+        {
+            Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+        });
+
+        Assert.Equal(expected, (await client.RefundAsync("ref")).Status);
+    }
+
+    [Fact]
+    public async Task Refund_without_connection_is_unknown()
+    {
+        var client = ClientThat(() => throw new HttpRequestException(HttpRequestError.ConnectionError));
+
+        Assert.Equal(RefundStatus.Unknown, (await client.RefundAsync("ref")).Status);
+    }
 }

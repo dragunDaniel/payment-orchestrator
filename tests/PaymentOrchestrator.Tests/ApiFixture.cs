@@ -1,9 +1,13 @@
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DotNet.Testcontainers.Configurations;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
 using PaymentOrchestrator.Api;
 using PaymentOrchestrator.Tests;
 using ProcessorSimulator;
@@ -17,6 +21,7 @@ namespace PaymentOrchestrator.Tests;
 public sealed class ApiFixture : IAsyncLifetime
 {
     public const string ApiKey = "test-key";
+    private const string PanelJwtKey = "a-key-only-for-tests-with-64-chars-0123456789-0123456789-0123456";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
     {
@@ -52,6 +57,7 @@ public sealed class ApiFixture : IAsyncLifetime
         {
             host.UseSetting("ConnectionStrings:Payments", ConnectionString("Payments"));
             host.UseSetting("ApiKey", ApiKey);
+            host.UseSetting("PanelJwtKey", PanelJwtKey);
             host.UseSetting("Logging:LogLevel:Default", "Warning");
             host.UseSetting("ProcessorsUrl", _simulator.ClientOptions.BaseAddress.ToString());
         });
@@ -63,6 +69,25 @@ public sealed class ApiFixture : IAsyncLifetime
     /// <summary>The charges that the processors really made for a payment.</summary>
     public async Task<LedgerEntry[]> ChargesForAsync(Guid paymentId) =>
         (await _simulatorClient.GetFromJsonAsync<LedgerEntry[]>($"/charges?referencePrefix={paymentId:N}"))!;
+
+    /// <summary>A client with a token like the ones that the panel signs.</summary>
+    public HttpClient PanelClient(
+        string role, string key = PanelJwtKey, string audience = "payment-orchestrator", int minutesToExpire = 1)
+    {
+        var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = "merchant-panel",
+            Audience = audience,
+            Claims = new Dictionary<string, object> { ["name"] = "test user", ["role"] = role },
+            NotBefore = DateTime.UtcNow.AddHours(-1),
+            Expires = DateTime.UtcNow.AddMinutes(minutesToExpire),
+            SigningCredentials = new SigningCredentials(
+                new SymmetricSecurityKey(Encoding.UTF8.GetBytes(key)), SecurityAlgorithms.HmacSha256),
+        });
+        var client = _api.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return client;
+    }
 
     public static async Task<T> ReadAsync<T>(HttpResponseMessage response) =>
         (await response.Content.ReadFromJsonAsync<T>(Json))!;

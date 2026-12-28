@@ -19,6 +19,8 @@ public class PaymentsDbContext(DbContextOptions<PaymentsDbContext> options) : Db
             payment.Property(p => p.Currency).HasMaxLength(3).IsUnicode(false).IsFixedLength();
             payment.Property(p => p.CardToken).HasMaxLength(64).IsUnicode(false);
             payment.Property(p => p.Status).HasConversion<string>().HasMaxLength(20).IsUnicode(false);
+            payment.Property(p => p.RefundId).HasMaxLength(100);
+            payment.HasIndex(p => p.CreatedAt);
             payment.Property(p => p.Version).IsRowVersion();
             payment.HasMany(p => p.Attempts).WithOne().HasForeignKey(a => a.PaymentId);
         });
