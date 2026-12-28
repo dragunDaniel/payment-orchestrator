@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PaymentOrchestrator.Api/PaymentOrchestrator.Api.csproj" />
+    <Project Path="src/ProcessorSimulator/ProcessorSimulator.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PaymentOrchestrator.Tests/PaymentOrchestrator.Tests.csproj" />
+  </Folder>
+</Solution>
