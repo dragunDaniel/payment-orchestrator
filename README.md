@@ -5,6 +5,8 @@ Built with C#, ASP.NET Core, Entity Framework Core and SQL Server on .NET 11.
 
 The processors are simulated and the cards are test tokens. No real money or card number is involved.
 
+The shop's staff see and refund the payments in [merchant-panel](https://github.com/dragunDaniel/merchant-panel), a website that uses this API.
+
 ## The problem
 
 Trying a second processor is easy. Knowing when it is safe is not: if the first one does not answer, it may have charged the card anyway.
@@ -22,20 +24,21 @@ If closing fails too, the payment stays `Pending` and no other processor is trie
 ## Demo
 
 ```text
-Case                           Status   Attempts                          Charges
-----                           ------   --------                          -------
-Approved                       Approved alpha:Approved                          1
-Declined by the bank           Declined alpha:Declined                          0
-Alpha is down                  Approved alpha:NotCharged, beta:Approved         1
-Alpha charges, answer is lost  Approved alpha:Approved                          1
-Alpha tries to charge too late Approved alpha:NotCharged, beta:Approved         1
-Both are down                  Failed   alpha:NotCharged, beta:NotCharged       0
-Same request sent twice        Approved alpha:Approved                          1
-Alpha stops answering          Pending  alpha:Unknown                           1
-  the same one, reconciled     Approved alpha:Approved                          1
+Case                            Amount Status   Attempts                          Charges
+----                            ------ ------   --------                          -------
+Approved                          1000 Approved alpha:Approved                          1
+Declined by the bank              2000 Declined alpha:Declined                          0
+Alpha is down                     3000 Approved alpha:NotCharged, beta:Approved         1
+Alpha charges, answer is lost     4000 Approved alpha:Approved                          1
+Alpha tries to charge too late    5000 Approved alpha:NotCharged, beta:Approved         1
+Both are down                     6000 Failed   alpha:NotCharged, beta:NotCharged       0
+Same request sent twice           7000 Approved alpha:Approved                          1
+Alpha stops answering             8000 Pending  alpha:Unknown                           1
+  the same one, reconciled        8000 Approved alpha:Approved                          1
+Its refund will lose the answer   9000 Approved alpha:Approved                          1
 ```
 
-`Charges` is counted at the processors, not at the API.
+`Charges` is counted at the processors, not at the API. The last payment is there to try a refund from the panel.
 
 ## Run it
 
@@ -57,7 +60,9 @@ If Windows blocks the scripts, run them with `powershell -ExecutionPolicy Bypass
 
 ## API
 
-Every request needs the `X-Api-Key` header, with the `API_KEY` value from `.env`.
+### For the shop
+
+These requests need the `X-Api-Key` header, with the `API_KEY` value from `.env`.
 
 | Request | What it does |
 |---|---|
@@ -73,6 +78,18 @@ Every request needs the `X-Api-Key` header, with the `API_KEY` value from `.env`
 
 `POST /payments` answers 201 for a new payment, 200 for a repeated one, 202 if it is pending, 400 for invalid data and 422 if the key was used with different data. A declined payment is still a 201: read `status`.
 
+### For the panel
+
+These requests need a token (JWT) signed with the `PANEL_JWT_KEY` value from `.env`, with the name and role of the user.
+
+| Request | Role | What it does |
+|---|---|---|
+| `GET /panel/payments` | Operator or Admin | Lists the payments, newest first, 20 per page. Filters: `status`, `from`, `to` (not included) and `page` |
+| `GET /panel/payments/{id}` | Operator or Admin | Returns a payment and its attempts |
+| `POST /panel/payments/{id}/refund` | Admin | Refunds the full amount |
+
+A refund answers 200 if it is done, 202 if the processor has not confirmed it, 403 for an operator and 409 if it was refused. After a 202, send it again: the money goes back only once.
+
 ## Tests
 
 ```powershell
@@ -86,10 +103,12 @@ They need Docker running. They use the real API, the real simulator and a tempor
 - **The attempt is saved before calling the processor.** If the API crashes during the call, the database shows that a charge may exist, and reconciling settles it.
 - **The database prevents duplicates, not the code.** A unique index on the idempotency key and one attempt per processor hold even with several copies of the API running.
 - **Each attempt has a fixed reference.** The processor charges a reference once, however many times it receives it.
+- **A refund follows the same rules.** It is saved as `RefundPending` before calling the processor, which refunds a charge only once. Repeating it returns the same refund.
 - **Amounts are whole cents**, so there is no rounding.
 
 ## Limits
 
 - Real processors do not all offer a single "close" operation. An adapter for one would combine its status query, its idempotency keys and its void operation.
-- Pending payments are settled on request. Nothing retries them automatically.
+- Pending payments and refunds are settled on request. Nothing retries them automatically.
+- Refunds are always for the full amount.
 - There is one API key for one merchant.
